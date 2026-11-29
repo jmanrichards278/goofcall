@@ -13,7 +13,8 @@ const ICONS = {
   callEnd: 'M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08c-.18-.17-.29-.42-.29-.7 0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71 0 .28-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28-.79-.74-1.69-1.36-2.67-1.85-.33-.16-.56-.5-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z',
   close: 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
 };
-const svg = name => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
+ICONS.chat = 'M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z';
+const svg = name =>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
 
 // No server of our own: PeerJS's free public service introduces browsers to each other,
 // then audio/video and messages go directly between them.
@@ -39,6 +40,12 @@ const S = {
   mic: null, cam: null, pipeline: null, out: new MediaStream(),
   muted: false, camOff: false, filter: 'none',
   audio: null, selfTile: null, mediaReady: false,
+  friends: [],                 // display names, saved on this device
+  online: new Set(),           // keys of people we can currently reach
+  chats: {},                   // key -> { name, msgs: [{ from, text, ts, me, failed }] }
+  callChat: [],                // messages in the current call (not saved)
+  chatOpen: null,              // 'call', a friend's key, or null
+  unread: {},                  // key or 'call' -> count
 };
 
 // ---------- helpers ----------
@@ -57,10 +64,17 @@ function avatar(name, cls = 'avatar-sm') {
   return el;
 }
 
-function toast(text, ms = 3500) {
+// action: optional { label, fn } shown as a button; clicking the toast runs it too.
+function toast(text, ms = 3500, action = null) {
   const el = document.createElement('div');
   el.className = 'toast';
   el.textContent = text;
+  if (action) {
+    el.classList.add('clickable');
+    const b = Object.assign(document.createElement('button'), { className: 'toast-btn', textContent: action.label, type: 'button' });
+    el.append(b);
+    el.addEventListener('click', () => { action.fn(); el.remove(); });
+  }
   $('#toasts').append(el);
   setTimeout(() => el.classList.add('out'), ms);
   setTimeout(() => el.remove(), ms + 400);
@@ -152,6 +166,7 @@ async function enterLobby() {
   }
   $('#preview-slot').append(S.selfTile.el);
   renderFx(); updateControls(); renderUsers();
+  initFriends();
 }
 
 async function startMedia() {
@@ -226,6 +241,8 @@ function renderFx() {
       return b;
     }));
   }
+  const current = FILTERS.find(f => f.id === S.filter);
+  for (const t of $$('.fx-title')) t.textContent = S.filter === 'none' ? 'Face filters' : `Face filters · ${current.label}`;
 }
 
 async function setFilter(id) {
@@ -270,7 +287,13 @@ function updateControls() {
     b.classList.toggle('active', !$('#panel').classList.contains('hidden'));
   }
   for (const b of $$('[data-act="leave"]')) b.innerHTML = svg('callEnd');
-  for (const b of $$('[data-act="close-panel"]')) b.innerHTML = svg('close');
+  for (const b of $$('[data-act="close-panel"], [data-act="close-chat"]')) b.innerHTML = svg('close');
+  for (const b of $$('.ctl[data-act="chat"]')) {
+    b.innerHTML = svg('chat');
+    b.classList.toggle('active', S.chatOpen === 'call');
+    const n = S.unread?.call || 0;
+    if (n) b.insertAdjacentHTML('beforeend', `<span class="badge">${Math.min(n, 99)}</span>`);
+  }
   if (S.selfTile) {
     S.selfTile.el.classList.toggle('muted', S.muted);
     S.selfTile.el.classList.toggle('cam-off', S.camOff);
@@ -296,12 +319,14 @@ document.addEventListener('click', e => {
   const actions = {
     mic: toggleMic, cam: toggleCam, fx: () => toggleFxPop(), people: () => togglePanel(),
     'close-panel': () => togglePanel(false), leave: leaveCall,
+    chat: () => (S.chatOpen === 'call' ? closeChat() : openChat('call')),
+    'close-chat': () => closeChat(),
   };
   actions[b.dataset.act]?.();
 });
 
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { toggleFxPop(false); togglePanel(false); }
+  if (e.key === 'Escape') { toggleFxPop(false); togglePanel(false); closeChat(); }
 });
 
 // ---------- messages between browsers ----------
@@ -309,8 +334,11 @@ document.addEventListener('keydown', e => {
 function wireConn(conn) {
   const key = keyOfPeerId(conn.peer);
   S.conns.set(key, conn);
+  markOnline(key, true);
   conn.on('data', data => onData(key, data));
-  conn.on('close', () => { if (S.conns.get(key) === conn) S.conns.delete(key); });
+  conn.on('close', () => {
+    if (S.conns.get(key) === conn) { S.conns.delete(key); markOnline(key, false); }
+  });
 }
 
 function getConn(key) {
@@ -334,7 +362,16 @@ function sendTo(key, msg) {
 
 function onData(key, d) {
   if (!d || typeof d !== 'object') return;
+  markOnline(key, true);
   switch (d.type) {
+    case 'hi':
+      break;
+    case 'friend-add':
+      onFriendAdded(key, d.from);
+      break;
+    case 'msg':
+      onMessage(key, d);
+      break;
     case 'invite':
       if (d.room && d.room !== S.room && typeof d.from === 'string') showInvite({ from: d.from, key, room: d.room, count: d.count });
       break;
@@ -397,7 +434,7 @@ async function invite(raw) {
 
 function renderUsers() {
   const names = recent();
-  for (const list of $$('.user-list')) {
+  for (const list of $$('.user-list[data-mode]')) {
     const inCallPanel = list.dataset.mode === 'invite';
     const rows = names.filter(n => !(inCallPanel && S.members.has(keyOf(n))));
     list.replaceChildren();
@@ -532,6 +569,7 @@ function watchLevel(stream, el) {
 
 function enterCallView() {
   show('call');
+  document.body.classList.add('in-call');
   $('#grid').append(S.selfTile.el);
   layout(); renderPanel(); renderUsers();
 }
@@ -653,6 +691,10 @@ function leaveCall() {
   leaveRoom();
   togglePanel(false);
   toggleFxPop(false);
+  document.body.classList.remove('in-call');
+  if (S.chatOpen === 'call') closeChat();
+  S.callChat = [];
+  S.unread.call = 0;
   $('#preview-slot').append(S.selfTile.el);
   show('lobby');
   toast('You left the call');
@@ -676,6 +718,267 @@ addEventListener('resize', layout);
 const tick = () => { $('#clock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); };
 tick(); setInterval(tick, 10000);
 updateControls();
+
+// ---------- friends ----------
+
+const store = {
+  get(name, fallback) {
+    try { return JSON.parse(localStorage.getItem(`goofcall-${name}-${S.meKey}`)) ?? fallback; } catch { return fallback; }
+  },
+  set(name, value) {
+    try { localStorage.setItem(`goofcall-${name}-${S.meKey}`, JSON.stringify(value)); } catch {}
+  },
+};
+
+let friendsStarted = false;
+function initFriends() {
+  if (friendsStarted) return;
+  friendsStarted = true;
+  S.friends = store.get('friends', []).filter(n => typeof n === 'string' && NAME_RE.test(n));
+  S.chats = store.get('chats', {});
+  renderFriends();
+  pingFriends();
+  setInterval(pingFriends, 20000);
+}
+
+const isFriend = key => S.friends.some(n => keyOf(n) === key);
+const displayName = key =>
+  S.friends.find(n => keyOf(n) === key) || S.chats[key]?.name || S.members.get(key)?.name || key;
+
+// Say hi to every friend: whoever answers is online (and now knows we are too).
+function pingFriends() {
+  for (const name of S.friends) {
+    const key = keyOf(name);
+    if (S.conns.get(key)?.open) continue;
+    getConn(key).then(c => c.send({ type: 'hi', from: S.me })).catch(() => markOnline(key, false));
+  }
+}
+
+function markOnline(key, on) {
+  if (S.online.has(key) === on) return;
+  on ? S.online.add(key) : S.online.delete(key);
+  renderFriends();
+  if (S.chatOpen === key) renderChatHeader();
+}
+
+$('#friend-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const input = $('#friend-form input');
+  addFriend(input.value);
+  input.value = '';
+});
+
+function addFriend(raw, quiet = false) {
+  const name = String(raw).trim();
+  if (!name) return;
+  if (!NAME_RE.test(name)) return toast('Usernames are letters and numbers only.');
+  const key = keyOf(name);
+  if (key === S.meKey) return toast("You can't add yourself, silly!");
+  if (isFriend(key)) return quiet || toast(`${displayName(key)} is already your friend.`);
+  S.friends.push(name);
+  S.friends.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  store.set('friends', S.friends);
+  renderFriends();
+  if (!quiet) toast(`Added ${name} as a friend!`);
+  getConn(key)
+    .then(c => c.send({ type: 'friend-add', from: S.me }))
+    .catch(() => markOnline(key, false));
+}
+
+function removeFriend(key) {
+  const name = displayName(key);
+  if (!confirm(`Remove ${name} from your friends?`)) return;
+  S.friends = S.friends.filter(n => keyOf(n) !== key);
+  store.set('friends', S.friends);
+  renderFriends();
+}
+
+function onFriendAdded(key, from) {
+  if (typeof from !== 'string' || keyOf(from) !== key || isFriend(key)) return;
+  toast(`${from} added you as a friend!`, 8000, { label: 'Add back', fn: () => addFriend(from) });
+}
+
+function renderFriends() {
+  const list = $('#friend-list');
+  if (!list) return;
+  // friends first, then anyone else you have messages with
+  const keys = S.friends.map(keyOf);
+  for (const k of Object.keys(S.chats)) if (!keys.includes(k) && S.chats[k].msgs?.length) keys.push(k);
+  keys.sort((a, b) => (S.online.has(b) - S.online.has(a)) || (isFriend(b) - isFriend(a)));
+  list.replaceChildren();
+  if (!keys.length) {
+    const li = document.createElement('li');
+    li.className = 'empty';
+    li.textContent = 'Add friends by their username to see when they\'re online and message them.';
+    list.append(li);
+  }
+  for (const key of keys) {
+    const name = displayName(key), on = S.online.has(key), friend = isFriend(key);
+    const li = document.createElement('li');
+    const wrap = document.createElement('span');
+    wrap.className = 'avatar-wrap';
+    wrap.append(avatar(name), Object.assign(document.createElement('span'), { className: 'dot' + (on ? ' on' : '') }));
+    const who = document.createElement('div');
+    who.className = 'who';
+    const b = document.createElement('b'); b.textContent = name;
+    const small = document.createElement('small');
+    small.textContent = !friend ? 'Not in your friends' : on ? 'Online' : 'Offline';
+    if (on) small.className = 'online';
+    who.append(b, small);
+
+    const btns = document.createElement('div');
+    btns.className = 'row-btns';
+    const msgBtn = Object.assign(document.createElement('button'), { className: 'icon-btn', type: 'button', title: `Message ${name}` });
+    msgBtn.setAttribute('aria-label', `Message ${name}`);
+    msgBtn.innerHTML = svg('chat');
+    const n = S.unread[key] || 0;
+    if (n) msgBtn.insertAdjacentHTML('beforeend', `<span class="badge">${Math.min(n, 99)}</span>`);
+    msgBtn.onclick = () => openChat(key);
+    btns.append(msgBtn);
+    if (friend) {
+      const call = Object.assign(document.createElement('button'), { className: 'btn primary small', type: 'button', textContent: 'Call' });
+      call.onclick = () => invite(name);
+      const rm = Object.assign(document.createElement('button'), { className: 'icon-btn', type: 'button', title: `Remove ${name}` });
+      rm.setAttribute('aria-label', `Remove ${name} from friends`);
+      rm.innerHTML = svg('close');
+      rm.onclick = () => removeFriend(key);
+      btns.append(call, rm);
+    } else {
+      const add = Object.assign(document.createElement('button'), { className: 'btn primary small', type: 'button', textContent: 'Add' });
+      add.onclick = () => addFriend(name);
+      btns.append(add);
+    }
+    li.append(wrap, who, btns);
+    list.append(li);
+  }
+  const count = S.friends.filter(n => S.online.has(keyOf(n))).length;
+  $('#friends-online').textContent = `${count} online`;
+}
+
+// ---------- messages ----------
+
+function thread(key) {
+  return (S.chats[key] ??= { name: displayName(key), msgs: [] });
+}
+
+function saveChats() {
+  for (const t of Object.values(S.chats)) if (t.msgs.length > 200) t.msgs.splice(0, t.msgs.length - 200);
+  store.set('chats', S.chats);
+}
+
+function openChat(target) {
+  S.chatOpen = target;
+  S.unread[target] = 0;
+  togglePanel(false); toggleFxPop(false);
+  $('#chat').classList.toggle('hidden', false);
+  renderChatHeader(); renderChat(); renderFriends(); updateControls();
+  if (matchMedia('(min-width: 821px)').matches) $('#chat-input').focus();
+}
+
+function closeChat() {
+  if (!S.chatOpen) return;
+  S.chatOpen = null;
+  $('#chat').classList.toggle('hidden', true);
+  updateControls();
+}
+
+function renderChatHeader() {
+  const t = S.chatOpen;
+  if (!t) return;
+  if (t === 'call') {
+    $('#chat-title').textContent = 'In-call messages';
+    $('#chat-sub').textContent = `${S.members.size + 1} people`;
+  } else {
+    $('#chat-title').textContent = displayName(t);
+    $('#chat-sub').textContent = S.online.has(t) ? 'Online' : 'Offline';
+  }
+}
+
+function renderChat() {
+  const t = S.chatOpen;
+  if (!t) return;
+  const log = $('#chat-log');
+  const msgs = t === 'call' ? S.callChat : thread(t).msgs;
+  const note = document.createElement('li');
+  note.className = 'note';
+  note.textContent = t === 'call'
+    ? 'Messages go to everyone in the call and disappear when the call ends.'
+    : `Messages only reach ${displayName(t)} while they have GoofCall open. They're saved on this device.`;
+  log.replaceChildren(note, ...msgs.map(m => {
+    const li = document.createElement('li');
+    li.className = 'msg' + (m.me ? ' me' : '') + (m.failed ? ' failed' : '');
+    if (t === 'call' && !m.me) li.append(Object.assign(document.createElement('span'), { className: 'from', textContent: m.from }));
+    li.append(Object.assign(document.createElement('div'), { className: 'bubble', textContent: m.text }));
+    const time = new Date(m.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    li.append(Object.assign(document.createElement('span'), {
+      className: 'time', textContent: m.failed ? `Not delivered: ${displayName(t)} wasn't online` : time,
+    }));
+    return li;
+  }));
+  log.scrollTop = log.scrollHeight;
+}
+
+$('#chat-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const input = $('#chat-input');
+  const text = input.value.trim();
+  if (!text || !S.chatOpen) return;
+  input.value = '';
+  sendMessage(S.chatOpen, text);
+});
+
+function sendMessage(target, text) {
+  const ts = Date.now();
+  if (target === 'call') {
+    if (!S.room) return;
+    S.callChat.push({ from: S.me, text, ts, me: true });
+    for (const m of S.members.values()) sendTo(m.key, { type: 'msg', room: S.room, from: S.me, text, ts });
+    renderChat();
+    return;
+  }
+  const entry = { from: S.me, text, ts, me: true };
+  thread(target).msgs.push(entry);
+  saveChats(); renderChat();
+  getConn(target)
+    .then(c => c.send({ type: 'msg', from: S.me, text, ts }))
+    .catch(() => { entry.failed = true; markOnline(target, false); saveChats(); if (S.chatOpen === target) renderChat(); });
+}
+
+function onMessage(key, d) {
+  if (typeof d.text !== 'string' || !d.text.trim()) return;
+  const text = d.text.slice(0, 1000);
+  const from = typeof d.from === 'string' && keyOf(d.from) === key ? d.from : displayName(key);
+  const msg = { from, text, ts: Date.now(), me: false };
+  const target = d.room ? (d.room === S.room ? 'call' : null) : key;
+  if (!target) return;
+  if (target === 'call') S.callChat.push(msg);
+  else { const t = thread(key); t.name = from; t.msgs.push(msg); saveChats(); }
+
+  if (S.chatOpen === target && !document.hidden) {
+    renderChat();
+  } else {
+    S.unread[target] = (S.unread[target] || 0) + 1;
+    if (S.chatOpen === target) renderChat();
+    const short = text.length > 60 ? text.slice(0, 57) + '…' : text;
+    toast(`💬 ${from}: ${short}`, 5000, { label: 'Reply', fn: () => openChat(target) });
+    blip();
+  }
+  renderFriends(); updateControls();
+}
+
+function blip() {
+  const ctx = S.audio;
+  if (!ctx) return;
+  const t = ctx.currentTime, o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = 'sine';
+  o.frequency.setValueAtTime(880, t);
+  o.frequency.exponentialRampToValueAtTime(1320, t + 0.08);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.12, t + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.15);
+  o.connect(g).connect(ctx.destination);
+  o.start(t); o.stop(t + 0.16);
+}
 
 // ---------- installable app ----------
 

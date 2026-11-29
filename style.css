@@ -123,13 +123,13 @@ input:focus { border-color: var(--accent); }
 .fx-title { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin-bottom: 8px; }
 .lobby-side h2 { font-size: 28px; font-weight: 500; margin: 0 0 16px; letter-spacing: -.01em; }
 .lobby-side h3, .panel h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; margin: 24px 0 8px; }
-.invite-form { display: flex; gap: 8px; }
+.invite-form, .friend-form { display: flex; gap: 8px; }
 .share {
   display: flex; align-items: center; gap: 12px; margin-top: 14px; padding: 12px 14px;
   background: var(--surface-2); border-radius: 12px; color: var(--muted); font-size: 14px;
 }
 .share span { flex: 1; }
-.invite-form input { flex: 1; }
+.invite-form input, .friend-form input { flex: 1; }
 
 .user-list, .people { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .user-list li, .people li { display: flex; align-items: center; gap: 12px; padding: 8px 8px; border-radius: 10px; }
@@ -263,4 +263,53 @@ input:focus { border-color: var(--accent); }
   .alone { flex-direction: column; text-align: center; white-space: normal; width: calc(100% - 32px); gap: 6px; }
   .fx { width: 46px; height: 46px; font-size: 23px; }
   #toasts { bottom: 84px; }
+}
+
+/* ---------- friends ---------- */
+.avatar-wrap { position: relative; flex: none; }
+.avatar-wrap .dot {
+  position: absolute; right: -1px; bottom: -1px; width: 12px; height: 12px; border-radius: 50%;
+  background: #5f6368; border: 2px solid var(--bg);
+}
+.avatar-wrap .dot.on { background: var(--green); }
+.user-list .who small.online { color: #81c995; }
+.row-btns { display: flex; align-items: center; gap: 4px; }
+.row-btns .icon-btn { width: 36px; height: 36px; position: relative; }
+.row-btns .icon-btn svg { width: 20px; height: 20px; }
+.badge {
+  position: absolute; top: -2px; right: -2px; min-width: 18px; height: 18px; padding: 0 5px;
+  border-radius: 9px; background: var(--red); color: #fff; font-size: 11px; font-weight: 700;
+  display: grid; place-items: center; line-height: 1; pointer-events: none;
+}
+.ctl { position: relative; }
+
+/* ---------- chat ---------- */
+.chat {
+  position: fixed; top: 12px; right: 12px; bottom: 12px; width: 360px; z-index: 35;
+  background: var(--surface-2); border-radius: var(--radius); box-shadow: 0 10px 30px rgba(0,0,0,.45);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+body.in-call .chat { bottom: 84px; }
+.chat-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 10px 10px 18px; border-bottom: 1px solid var(--surface); }
+.chat-who { min-width: 0; }
+.chat-who h2 { font-size: 18px; font-weight: 600; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-who small { color: var(--muted); }
+.chat-log { list-style: none; margin: 0; padding: 14px; flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.chat-log .note { color: var(--muted); font-size: 13px; text-align: center; background: var(--bg); border-radius: 10px; padding: 10px 12px; margin-bottom: 6px; }
+.msg { max-width: 82%; display: flex; flex-direction: column; gap: 2px; }
+.msg .from { font-size: 12px; color: var(--muted); font-weight: 600; margin-left: 4px; }
+.msg .bubble { padding: 8px 12px; border-radius: 16px; background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.35; }
+.msg .time { font-size: 11px; color: var(--muted); margin: 0 6px; }
+.msg.me { align-self: flex-end; align-items: flex-end; }
+.msg.me .bubble { background: var(--accent); color: var(--accent-ink); }
+.msg.failed .bubble { opacity: .55; }
+.msg.failed .time { color: #f28b82; }
+.chat-form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--surface); padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.chat-form input { flex: 1; border-radius: 999px; }
+
+.toast.clickable { cursor: pointer; }
+.toast .toast-btn { margin-left: 12px; font-weight: 700; color: #1a73e8; background: none; border: 0; padding: 0; }
+
+@media (max-width: 820px) {
+  .chat, body.in-call .chat { inset: 0; width: auto; border-radius: 0; padding-top: env(safe-area-inset-top); }
 }

@@ -1,6 +1,6 @@
 // Lets GoofCall install as an app and open instantly. App files are fetched fresh when online
 // (so updates show up right away) and served from the cache when the network is slow or down.
-const CACHE = 'goofcall-v1';
+const CACHE = 'goofcall-v2';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'filters.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/favicon-64.png'];
 

@@ -64,6 +64,12 @@
           <span>Friends join by opening this same link and picking a username.</span>
           <button class="btn small" id="copy-link" type="button">Copy link</button>
         </div>
+        <h3>Friends · <span id="friends-online">0 online</span></h3>
+        <form id="friend-form" class="friend-form" autocomplete="off">
+          <input placeholder="Add a friend by username" maxlength="20" aria-label="Friend's username" autocapitalize="off" spellcheck="false">
+          <button class="btn small">Add</button>
+        </form>
+        <ul id="friend-list" class="user-list friends"></ul>
         <h3>Recent</h3>
         <ul class="user-list" data-mode="call"></ul>
       </div>
@@ -107,6 +113,7 @@
         <button class="ctl" data-act="cam"></button>
         <button class="ctl" data-act="fx" title="Face filters"></button>
         <button class="ctl" data-act="people" title="People"></button>
+        <button class="ctl" data-act="chat" title="Chat with everyone"></button>
         <button class="ctl leave" data-act="leave" title="Leave call"></button>
       </div>
       <div class="bar-right"></div>
@@ -124,6 +131,21 @@
       <button class="btn primary" type="button" id="ios-help-close">Got it</button>
     </div>
   </div>
+
+  <aside id="chat" class="chat hidden" aria-label="Messages">
+    <div class="chat-head">
+      <div class="chat-who">
+        <h2 id="chat-title">Messages</h2>
+        <small id="chat-sub"></small>
+      </div>
+      <button class="icon-btn" data-act="close-chat" aria-label="Close messages"></button>
+    </div>
+    <ul id="chat-log" class="chat-log"></ul>
+    <form id="chat-form" class="chat-form" autocomplete="off">
+      <input id="chat-input" placeholder="Send a message" maxlength="500" aria-label="Message">
+      <button class="btn primary small">Send</button>
+    </form>
+  </aside>
 
   <div id="invites" aria-live="assertive"></div>
   <div id="toasts" aria-live="polite"></div>
