@@ -89,7 +89,25 @@ input:focus { border-color: var(--accent); }
 .emoji-row { font-size: 28px; letter-spacing: 6px; margin-top: 24px; opacity: .9; }
 
 /* ---------- lobby ---------- */
-.topbar { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; }
+.topbar {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  padding: 12px 16px; padding-top: max(12px, env(safe-area-inset-top));
+}
+.top-right { display: flex; align-items: center; gap: 12px; }
+.login-card .install-btn { margin-top: 20px; }
+
+.sheet-backdrop {
+  position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.55);
+  display: flex; align-items: flex-end; justify-content: center; padding: 16px;
+}
+.sheet {
+  background: var(--surface-2); border-radius: 20px; padding: 20px 22px; width: min(420px, 100%);
+  margin-bottom: env(safe-area-inset-bottom);
+}
+.sheet h2 { margin: 0 0 8px; font-size: 20px; }
+.sheet ol { padding-left: 20px; line-height: 1.6; margin: 0 0 16px; }
+.sheet .btn { width: 100%; }
+.share-icon { display: inline-block; transform: rotate(-90deg); }
 .me-chip { display: flex; align-items: center; gap: 10px; color: var(--muted); }
 .lobby-main {
   flex: 1; display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr);
@@ -168,7 +186,7 @@ input:focus { border-color: var(--accent); }
 .tile.speaking::after { border-color: var(--accent); }
 
 /* ---------- call ---------- */
-#call { background: var(--bg); }
+#call { background: var(--bg); padding-top: env(safe-area-inset-top); }
 .call-body { flex: 1; display: flex; min-height: 0; }
 #stage { flex: 1; position: relative; min-width: 0; display: flex; }
 #grid {
@@ -238,6 +256,7 @@ input:focus { border-color: var(--accent); }
   .lobby-side h2 { font-size: 22px; }
   .panel { position: fixed; inset: 0; width: auto; margin: 0; border-radius: 0; z-index: 30; padding-top: max(8px, env(safe-area-inset-top)); }
   .bar-left, .bar-right { display: none; }
+  .top-right .me-chip #me-name { display: none; }
   #bar { grid-template-columns: 1fr; justify-items: center; padding: 12px 8px; }
   .bar-center { gap: 8px; }
   #grid { padding: 8px 8px 0; gap: 8px; }

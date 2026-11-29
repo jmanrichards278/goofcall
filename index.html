@@ -4,7 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>GoofCall</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🤪</text></svg>">
+  <meta name="description" content="Video calls with goofy face filters">
+  <meta name="theme-color" content="#202124">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="GoofCall">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/favicon-64.png" type="image/png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -21,6 +29,7 @@
       </form>
       <p id="login-error" class="error" role="alert"></p>
       <div class="emoji-row" aria-hidden="true">👀 🐶 🤡 😎 🎩 🥳 👽 😈</div>
+      <button class="btn install-btn hidden" type="button">📲 Install the app</button>
     </div>
   </section>
 
@@ -28,7 +37,10 @@
   <section id="lobby" class="screen hidden">
     <header class="topbar">
       <div class="brand"><span class="logo">🤪</span>GoofCall</div>
-      <div class="me-chip"><span class="avatar-sm" id="me-avatar"></span><span id="me-name"></span></div>
+      <div class="top-right">
+        <button class="btn small install-btn hidden" type="button">📲 Install app</button>
+        <div class="me-chip"><span class="avatar-sm" id="me-avatar"></span><span id="me-name"></span></div>
+      </div>
     </header>
     <main class="lobby-main">
       <div class="preview-col">
@@ -100,6 +112,18 @@
       <div class="bar-right"></div>
     </footer>
   </section>
+
+  <div id="ios-help" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ios-help-title">
+    <div class="sheet">
+      <h2 id="ios-help-title">Install GoofCall</h2>
+      <ol>
+        <li>Tap the <b>Share</b> button <span class="share-icon" aria-hidden="true">⎋</span> in Safari's toolbar.</li>
+        <li>Scroll down and tap <b>Add to Home Screen</b>.</li>
+        <li>Tap <b>Add</b>. GoofCall shows up with your other apps.</li>
+      </ol>
+      <button class="btn primary" type="button" id="ios-help-close">Got it</button>
+    </div>
+  </div>
 
   <div id="invites" aria-live="assertive"></div>
   <div id="toasts" aria-live="polite"></div>

@@ -676,3 +676,57 @@ addEventListener('resize', layout);
 const tick = () => { $('#clock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); };
 tick(); setInterval(tick, 10000);
 updateControls();
+
+// ---------- installable app ----------
+
+if ('serviceWorker' in navigator) {
+  addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+let installPrompt = null;
+
+function showInstall(on) {
+  for (const b of $$('.install-btn')) b.classList.toggle('hidden', !on);
+}
+
+addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  installPrompt = e;
+  showInstall(true);
+});
+addEventListener('appinstalled', () => { installPrompt = null; showInstall(false); toast('GoofCall is installed! 🎉'); });
+if (isIOS && !standalone) showInstall(true);
+
+for (const b of $$('.install-btn')) {
+  b.addEventListener('click', async () => {
+    if (installPrompt) {
+      installPrompt.prompt();
+      const { outcome } = await installPrompt.userChoice;
+      if (outcome === 'accepted') { installPrompt = null; showInstall(false); }
+    } else if (isIOS) {
+      $('#ios-help').classList.toggle('hidden', false);
+    }
+  });
+}
+const closeHelp = () => $('#ios-help').classList.toggle('hidden', true);
+$('#ios-help-close').addEventListener('click', closeHelp);
+$('#ios-help').addEventListener('click', e => { if (e.target.id === 'ios-help') closeHelp(); });
+
+// Keep the screen on during calls.
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && !wakeLock && navigator.wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } else if (!on && wakeLock) {
+      await wakeLock.release();
+      wakeLock = null;
+    }
+  } catch { /* not allowed right now */ }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.room) keepAwake(true); });
+new MutationObserver(() => keepAwake(!$('#call').classList.contains('hidden')))
+  .observe($('#call'), { attributes: true, attributeFilter: ['class'] });
