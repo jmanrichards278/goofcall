@@ -1,0 +1,20 @@
+{
+  "name": "goofcall",
+  "version": "1.0.0",
+  "description": "Video calls with goofy face filters",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "postinstall": "node get-model.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^0.10.14",
+    "ws": "^8.23.1"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

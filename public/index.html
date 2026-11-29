@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>GoofCall</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🤪</text></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- 1. Pick a username -->
+  <section id="login" class="screen">
+    <div class="login-card">
+      <div class="brand big"><span class="logo">🤪</span>GoofCall</div>
+      <h1>Video calls, but goofier.</h1>
+      <p class="sub">Pick a username. Your friends call you by typing it in.</p>
+      <form id="login-form" autocomplete="off">
+        <input id="username" placeholder="Your username" maxlength="20" required autofocus aria-label="Username">
+        <button id="login-btn" class="btn primary">Let's go</button>
+      </form>
+      <p id="login-error" class="error" role="alert"></p>
+      <div class="emoji-row" aria-hidden="true">👀 🐶 🤡 😎 🎩 🥳 👽 😈</div>
+    </div>
+  </section>
+
+  <!-- 2. Lobby: camera preview, filters, who's online -->
+  <section id="lobby" class="screen hidden">
+    <header class="topbar">
+      <div class="brand"><span class="logo">🤪</span>GoofCall</div>
+      <div class="me-chip"><span class="avatar-sm" id="me-avatar"></span><span id="me-name"></span></div>
+    </header>
+    <main class="lobby-main">
+      <div class="preview-col">
+        <div id="preview-slot" class="preview-slot"></div>
+        <div class="preview-controls">
+          <button class="ctl" data-act="mic"></button>
+          <button class="ctl" data-act="cam"></button>
+        </div>
+        <div class="fx-box">
+          <div class="fx-title">Face filters</div>
+          <div class="fx-tray"></div>
+        </div>
+      </div>
+      <div class="lobby-side">
+        <h2>Who do you want to call?</h2>
+        <form class="invite-form" autocomplete="off">
+          <input placeholder="Type their username" maxlength="20" aria-label="Username to call">
+          <button class="btn primary">Call</button>
+        </form>
+        <h3>Online now · <span class="online-count">0</span></h3>
+        <ul class="user-list" data-mode="call"></ul>
+      </div>
+    </main>
+  </section>
+
+  <!-- 3. In a call -->
+  <section id="call" class="screen hidden">
+    <div class="call-body">
+      <div id="stage">
+        <div id="grid"></div>
+        <div id="alone" class="alone hidden">
+          <strong>You're the only one here</strong>
+          <span>Waiting for people you invited…</span>
+          <button class="btn primary small" data-act="people">Add people</button>
+        </div>
+      </div>
+      <aside id="panel" class="panel hidden" aria-label="People">
+        <div class="panel-head">
+          <h2>People</h2>
+          <button class="icon-btn" data-act="close-panel" aria-label="Close"></button>
+        </div>
+        <h3>Add people</h3>
+        <form class="invite-form" autocomplete="off">
+          <input placeholder="Type a username" maxlength="20" aria-label="Username to invite">
+          <button class="btn primary small">Invite</button>
+        </form>
+        <ul class="user-list" data-mode="invite"></ul>
+        <h3>In this call · <span id="in-call-count">1</span></h3>
+        <ul id="in-call" class="people"></ul>
+      </aside>
+    </div>
+    <div id="fx-pop" class="fx-pop hidden">
+      <div class="fx-title">Face filters</div>
+      <div class="fx-tray"></div>
+    </div>
+    <footer id="bar">
+      <div class="bar-left"><span id="clock"></span><span class="sep">|</span><span id="call-count"></span></div>
+      <div class="bar-center">
+        <button class="ctl" data-act="mic"></button>
+        <button class="ctl" data-act="cam"></button>
+        <button class="ctl" data-act="fx" title="Face filters"></button>
+        <button class="ctl" data-act="people" title="People"></button>
+        <button class="ctl leave" data-act="leave" title="Leave call"></button>
+      </div>
+      <div class="bar-right"></div>
+    </footer>
+  </section>
+
+  <div id="invites" aria-live="assertive"></div>
+  <div id="toasts" aria-live="polite"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
