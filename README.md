@@ -1,33 +1,23 @@
 # GoofCall 🤪
 
-Video calls with goofy face filters, in the style of Google Meet.
+Video calls with goofy face filters, in the style of Google Meet. It's a plain website with no server
+of its own, so it runs for free on GitHub Pages.
 
-- Pick a username when you arrive. Nobody else online can use the same one.
-- Call someone by typing their username or clicking **Call** next to them in the "Online now" list.
+- Pick a username when you arrive.
+- Call someone by typing their username. They need to have the site open.
 - They get a ringing invite with **Join** / **Decline**. You can add more people during the call from the **People** panel.
 - Controls: mic, camera, face filters (👀 🐶 🤡 😎 🎩 🥳 👽 😈) and leave.
 - 🐶 Puppy shows a tongue and 🥳 Party shoots confetti when you open your mouth.
 
-## Run it
+## How it works
 
-```bash
-npm install     # also downloads the face-tracking model (about 3.7 MB)
-npm start       # http://localhost:3000
-```
-
-## Calling people on other devices
-
-Browsers only allow the camera and mic on `https://` pages (or `localhost`).
-To call friends on other computers or phones, host it somewhere with HTTPS that supports
-WebSockets, such as Render, Railway or Fly.io. Use `npm start` as the start command; the app reads `PORT` from the environment.
-
-Audio and video go straight between browsers (WebRTC), using Google's free STUN server
-to connect. On some strict networks (some offices, schools or mobile carriers) a direct connection
-isn't possible, and you would need to add a TURN server to `ICE` in `public/app.js`.
+- [PeerJS](https://peerjs.com)'s free public service introduces browsers to each other. After that,
+  audio, video and messages go directly between browsers (WebRTC).
+- Face tracking uses Google's MediaPipe face landmarker, loaded from the jsDelivr CDN. The model is in `models/`.
+- Usernames are first-come, first-served while someone is online. They aren't accounts or passwords.
 
 ## Files
 
-- `server.js`: serves the site, tracks who's online, and passes invites and connection messages between browsers
-- `public/app.js`: lobby, invites and calls
-- `public/filters.js`: face tracking (MediaPipe) and the filter drawings
-- `public/style.css`, `public/index.html`: layout and look
+- `index.html`, `style.css`: layout and look
+- `app.js`: login, invites and calls
+- `filters.js`: face tracking and the filter drawings

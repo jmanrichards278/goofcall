@@ -1,8 +1,8 @@
 // Face filters: tracks faces with MediaPipe and draws goofy stuff on a canvas.
 // The canvas becomes the video track we send to everyone in the call.
 
-const VISION = '/vendor';
-const MODEL = '/models/face_landmarker.task';
+const VISION = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL = new URL('models/face_landmarker.task', location.href).href;
 
 export const FILTERS = [
   { id: 'none',   emoji: '🚫', label: 'No filter' },

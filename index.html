@@ -16,7 +16,7 @@
       <h1>Video calls, but goofier.</h1>
       <p class="sub">Pick a username. Your friends call you by typing it in.</p>
       <form id="login-form" autocomplete="off">
-        <input id="username" placeholder="Your username" maxlength="20" required autofocus aria-label="Username">
+        <input id="username" placeholder="Your username" maxlength="20" required autofocus aria-label="Username" autocapitalize="off" spellcheck="false">
         <button id="login-btn" class="btn primary">Let's go</button>
       </form>
       <p id="login-error" class="error" role="alert"></p>
@@ -48,7 +48,11 @@
           <input placeholder="Type their username" maxlength="20" aria-label="Username to call">
           <button class="btn primary">Call</button>
         </form>
-        <h3>Online now · <span class="online-count">0</span></h3>
+        <div class="share">
+          <span>Friends join by opening this same link and picking a username.</span>
+          <button class="btn small" id="copy-link" type="button">Copy link</button>
+        </div>
+        <h3>Recent</h3>
         <ul class="user-list" data-mode="call"></ul>
       </div>
     </main>
@@ -100,6 +104,7 @@
   <div id="invites" aria-live="assertive"></div>
   <div id="toasts" aria-live="polite"></div>
 
+  <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
   <script type="module" src="app.js"></script>
 </body>
 </html>

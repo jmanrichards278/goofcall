@@ -15,12 +15,27 @@ const ICONS = {
 };
 const svg = name => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
 
-// Public STUN servers let browsers find a direct route to each other.
-const ICE = { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }] };
+// No server of our own: PeerJS's free public service introduces browsers to each other,
+// then audio/video and messages go directly between them.
+const PREFIX = 'goofcall-';
+const NAME_RE = /^[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*$/;
+const keyOf = name => String(name).trim().toLowerCase();
+const peerIdOf = name => PREFIX + keyOf(name);
+const keyOfPeerId = id => id.slice(PREFIX.length);
+
+// ?peerhost=localhost:9000 points at a local PeerJS server (handy for testing).
+function peerOptions() {
+  const host = new URLSearchParams(location.search).get('peerhost');
+  if (!host) return { debug: 0 };
+  const [h, port] = host.split(':');
+  return { host: h, port: Number(port) || 9000, path: '/', secure: false, debug: 0 };
+}
 
 const S = {
-  ws: null, me: null, users: [], room: null,
-  peers: new Map(),            // username -> { pc, tile, muted, camOff, hasVideo, chain, stopLevel }
+  peer: null, me: null, meKey: null,
+  room: null, pendingJoin: null,
+  members: new Map(),          // key -> { key, name, call, tile, muted, camOff, hasVideo, stopLevel }
+  conns: new Map(),            // key -> open DataConnection
   mic: null, cam: null, pipeline: null, out: new MediaStream(),
   muted: false, camOff: false, filter: 'none',
   audio: null, selfTile: null, mediaReady: false,
@@ -28,8 +43,6 @@ const S = {
 
 // ---------- helpers ----------
 
-const send = msg => { if (S.ws?.readyState === 1) S.ws.send(JSON.stringify(msg)); };
-const sendState = () => send({ type: 'state', muted: S.muted, camOff: S.camOff });
 const hue = name => [...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
 
 function show(id) {
@@ -40,7 +53,7 @@ function avatar(name, cls = 'avatar-sm') {
   const el = document.createElement('span');
   el.className = cls;
   el.textContent = name[0].toUpperCase();
-  el.style.setProperty('--hue', hue(name));
+  el.style.setProperty('--hue', hue(name.toLowerCase()));
   return el;
 }
 
@@ -53,64 +66,76 @@ function toast(text, ms = 3500) {
   setTimeout(() => el.remove(), ms + 400);
 }
 
+function recent() {
+  try { return JSON.parse(localStorage.getItem('goofcall-recent')) || []; } catch { return []; }
+}
+function addRecent(name) {
+  const list = [name, ...recent().filter(n => keyOf(n) !== keyOf(name))].slice(0, 8);
+  try { localStorage.setItem('goofcall-recent', JSON.stringify(list)); } catch {}
+  renderUsers();
+}
+
 // ---------- login ----------
+
+try { $('#username').value = localStorage.getItem('goofcall-name') || ''; } catch {}
 
 $('#login-form').addEventListener('submit', e => {
   e.preventDefault();
   const name = $('#username').value.trim();
   $('#login-error').textContent = '';
+  if (!NAME_RE.test(name) || name.length < 2) {
+    $('#login-error').textContent = 'Use 2–20 letters or numbers (a - or _ in the middle is OK).';
+    return;
+  }
+  if (typeof window.Peer !== 'function') {
+    $('#login-error').textContent = "Couldn't load the calling library. Check your connection and reload.";
+    return;
+  }
   S.audio ??= new (window.AudioContext || window.webkitAudioContext)();
   S.audio.resume?.();
-  if (S.ws?.readyState === 1) return send({ type: 'login', username: name });
-
   $('#login-btn').disabled = true;
-  const ws = new WebSocket(location.origin.replace(/^http/, 'ws'));
-  S.ws = ws;
-  let queue = Promise.resolve();   // handle server messages one at a time, in order
-  ws.onopen = () => send({ type: 'login', username: name });
-  ws.onmessage = e => {
-    const msg = JSON.parse(e.data);
-    queue = queue.then(() => handle(msg)).catch(err => console.error(err));
-  };
-  ws.onclose = () => {
+  $('#login-btn').textContent = 'Connecting…';
+
+  const peer = new window.Peer(peerIdOf(name), peerOptions());
+  const fail = text => {
+    $('#login-error').textContent = text;
     $('#login-btn').disabled = false;
-    S.ws = null;
-    if (S.me) {
-      endCall();
-      S.me = null;
-      show('login');
-      $('#login-error').textContent = 'Lost connection to the server. Enter your name again to reconnect.';
-    } else {
-      $('#login-error').textContent ||= "Couldn't reach the server.";
-    }
+    $('#login-btn').textContent = "Let's go";
+    peer.destroy();
   };
+  const timer = setTimeout(() => !S.me && fail("Couldn't reach the calling service. Try again in a moment."), 15000);
+
+  peer.on('open', () => {
+    clearTimeout(timer);
+    S.peer = peer; S.me = name; S.meKey = keyOf(name);
+    try { localStorage.setItem('goofcall-name', name); } catch {}
+    $('#login-btn').disabled = false;
+    $('#login-btn').textContent = "Let's go";
+    enterLobby();
+  });
+  peer.on('error', err => {
+    if (!S.me) {
+      clearTimeout(timer);
+      return fail(err.type === 'unavailable-id'
+        ? 'That username is in use right now. Pick another (or wait 30 seconds if it was you).'
+        : "Couldn't reach the calling service. Try again in a moment.");
+    }
+    if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error') {
+      toast('Connection to the calling service dropped. Reconnecting…');
+    }
+  });
+  peer.on('disconnected', () => {
+    if (S.peer === peer && !peer.destroyed) setTimeout(() => !peer.destroyed && peer.reconnect(), 1500);
+  });
+  peer.on('connection', conn => conn.on('open', () => wireConn(conn)));
+  peer.on('call', onIncomingCall);
 });
 
-async function handle(msg) {
-  switch (msg.type) {
-    case 'login-ok':
-      S.me = msg.username;
-      $('#login-btn').disabled = false;
-      await enterLobby();
-      break;
-    case 'login-error':
-      $('#login-error').textContent = msg.error;
-      $('#login-btn').disabled = false;
-      break;
-    case 'users': S.users = msg.users; renderUsers(); break;
-    case 'notice': toast(msg.text); break;
-    case 'invite': showInvite(msg); break;
-    case 'room-joined': joinedRoom(msg); break;
-    case 'peer-joined': addPeer(msg.name, false, msg); toast(`${msg.name} joined the call`); break;
-    case 'peer-left': removePeer(msg.name); toast(`${msg.name} left the call`); break;
-    case 'signal': onSignal(msg.from, msg.data); break;
-    case 'peer-state': {
-      const p = S.peers.get(msg.name);
-      if (p) { p.muted = msg.muted; p.camOff = msg.camOff; paintPeer(p); renderPanel(); }
-      break;
-    }
-  }
-}
+$('#copy-link').addEventListener('click', async () => {
+  const link = location.origin + location.pathname;
+  try { await navigator.clipboard.writeText(link); toast('Link copied! Send it to a friend.'); }
+  catch { toast(link, 8000); }
+});
 
 // ---------- camera, mic, filters ----------
 
@@ -124,16 +149,14 @@ async function enterLobby() {
     S.selfTile.video.srcObject = S.out;
     if (S.mic) watchLevel(new MediaStream([S.mic]), S.selfTile.el);
     S.mediaReady = true;
-  } else {
-    S.selfTile.el.querySelector('.nm').textContent = `${S.me} (You)`;
   }
   $('#preview-slot').append(S.selfTile.el);
-  renderFx(); updateControls(); renderUsers(); sendState();
+  renderFx(); updateControls(); renderUsers();
 }
 
 async function startMedia() {
   if (!navigator.mediaDevices?.getUserMedia) {
-    toast('Your browser blocked the camera and mic. Open this site over https:// (or on localhost).', 7000);
+    toast('Your browser blocked the camera and mic. Open this site over https://.', 7000);
   } else {
     let stream = null;
     try {
@@ -144,7 +167,7 @@ async function startMedia() {
     } catch {
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        toast('No camera available, so you\'re joining with audio only.', 5000);
+        toast("No camera available, so you're joining with audio only.", 5000);
       } catch {
         toast("Couldn't use your mic or camera. Allow them in your browser and reload.", 7000);
       }
@@ -153,9 +176,26 @@ async function startMedia() {
     S.cam = stream?.getVideoTracks()[0] || null;
   }
   if (S.cam) S.pipeline = createFilterPipeline(S.cam);
-  S.out = new MediaStream([S.mic, S.pipeline?.track].filter(Boolean));
+  // Always send one audio and one video track so everyone can still receive both ways.
+  const audioTrack = S.mic || S.audio.createMediaStreamDestination().stream.getAudioTracks()[0];
+  const videoTrack = S.pipeline?.track || blankVideoTrack();
+  S.out = new MediaStream([audioTrack, videoTrack]);
   S.muted = !S.mic;
   S.camOff = !S.cam;
+}
+
+function blankVideoTrack() {
+  const c = Object.assign(document.createElement('canvas'), { width: 320, height: 240 });
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 320, 240);
+  const track = c.captureStream(1).getVideoTracks()[0];
+  setInterval(() => ctx.fillRect(0, 0, 1, 1), 1000);
+  return track;
+}
+
+function sendState() {
+  if (!S.room) return;
+  for (const m of S.members.values()) sendTo(m.key, { type: 'state', room: S.room, muted: S.muted, camOff: S.camOff });
 }
 
 function toggleMic() {
@@ -264,6 +304,68 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { toggleFxPop(false); togglePanel(false); }
 });
 
+// ---------- messages between browsers ----------
+
+function wireConn(conn) {
+  const key = keyOfPeerId(conn.peer);
+  S.conns.set(key, conn);
+  conn.on('data', data => onData(key, data));
+  conn.on('close', () => { if (S.conns.get(key) === conn) S.conns.delete(key); });
+}
+
+function getConn(key) {
+  const existing = S.conns.get(key);
+  if (existing?.open) return Promise.resolve(existing);
+  return new Promise((resolve, reject) => {
+    const conn = S.peer.connect(PREFIX + key, { reliable: true });
+    const onErr = err => {
+      if (err.type === 'peer-unavailable' && String(err.message).includes(PREFIX + key)) { done(); reject(err); }
+    };
+    const done = () => { clearTimeout(timer); S.peer.off('error', onErr); };
+    const timer = setTimeout(() => { done(); conn.close(); reject(new Error('timeout')); }, 12000);
+    S.peer.on('error', onErr);
+    conn.on('open', () => { done(); wireConn(conn); resolve(conn); });
+  });
+}
+
+function sendTo(key, msg) {
+  return getConn(key).then(c => c.send(msg)).catch(() => {});
+}
+
+function onData(key, d) {
+  if (!d || typeof d !== 'object') return;
+  switch (d.type) {
+    case 'invite':
+      if (d.room && d.room !== S.room && typeof d.from === 'string') showInvite({ from: d.from, key, room: d.room, count: d.count });
+      break;
+    case 'accept':
+      if (d.room === S.room) {
+        const names = [S.me, ...[...S.members.values()].map(m => m.name)];
+        sendTo(key, { type: 'welcome', room: S.room, members: names });
+      } else {
+        sendTo(key, { type: 'gone', room: d.room });
+      }
+      break;
+    case 'gone':
+      if (d.room === S.pendingJoin) { S.pendingJoin = null; toast('That call has already ended.'); }
+      break;
+    case 'decline':
+      toast(`${d.from || key} declined your invite.`);
+      break;
+    case 'welcome':
+      if (d.room === S.pendingJoin && Array.isArray(d.members)) joinRoom(d.room, d.members);
+      break;
+    case 'state': {
+      const m = S.members.get(key);
+      if (m && d.room === S.room) { m.muted = !!d.muted; m.camOff = !!d.camOff; paintMember(m); renderPanel(); }
+      break;
+    }
+    case 'bye':
+      if (d.room === S.room && S.members.has(key)) { toast(`${S.members.get(key).name} left the call`); removeMember(key); }
+      break;
+  }
+}
+
 // ---------- people + invites ----------
 
 for (const form of $$('.invite-form')) {
@@ -275,48 +377,57 @@ for (const form of $$('.invite-form')) {
   });
 }
 
-function invite(name) {
-  name = name.trim();
+async function invite(raw) {
+  const name = String(raw).trim();
   if (!name) return;
-  if (name.toLowerCase() === S.me.toLowerCase()) return toast("That's you! Pick someone else.");
-  send({ type: 'invite', to: name });
+  if (!NAME_RE.test(name)) return toast('Usernames are letters and numbers only.');
+  const key = keyOf(name);
+  if (key === S.meKey) return toast("That's you! Pick someone else.");
+  if (S.members.has(key)) return toast(`${name} is already in this call.`);
+  if (!S.room) startRoom();
+  toast(`Calling ${name}…`);
+  try {
+    const conn = await getConn(key);
+    conn.send({ type: 'invite', room: S.room, from: S.me, count: S.members.size + 1 });
+    addRecent(name);
+  } catch {
+    toast(`${name} isn't online right now. They need to have this site open.`, 5000);
+  }
 }
 
 function renderUsers() {
-  const others = S.users.filter(u => u.name !== S.me);
+  const names = recent();
   for (const list of $$('.user-list')) {
     const inCallPanel = list.dataset.mode === 'invite';
-    const rows = others.filter(u => !(inCallPanel && S.peers.has(u.name)));
+    const rows = names.filter(n => !(inCallPanel && S.members.has(keyOf(n))));
     list.replaceChildren();
     if (!rows.length) {
       const li = document.createElement('li');
       li.className = 'empty';
-      li.textContent = inCallPanel ? 'Nobody else is online right now.' : 'Nobody else is online yet. Send this link to a friend!';
+      li.textContent = inCallPanel
+        ? 'Type a friend\'s username above to invite them.'
+        : 'People you call will show up here.';
       list.append(li);
     }
-    for (const u of rows) {
+    for (const name of rows) {
       const li = document.createElement('li');
       const who = document.createElement('div');
       who.className = 'who';
-      const b = document.createElement('b'); b.textContent = u.name;
-      const small = document.createElement('small');
-      small.textContent = u.inCall ? 'In a call' : 'Available';
-      if (u.inCall) small.className = 'busy';
-      who.append(b, small);
+      const b = document.createElement('b'); b.textContent = name;
+      who.append(b);
       const btn = document.createElement('button');
       btn.className = 'btn primary small';
       btn.textContent = inCallPanel ? 'Invite' : 'Call';
-      btn.onclick = () => invite(u.name);
-      li.append(avatar(u.name), who, btn);
+      btn.onclick = () => invite(name);
+      li.append(avatar(name), who, btn);
       list.append(li);
     }
   }
-  for (const el of $$('.online-count')) el.textContent = others.length;
 }
 
 function renderPanel() {
   const list = $('#in-call');
-  const rows = [{ name: S.me, muted: S.muted, self: true }, ...S.peers.values()];
+  const rows = [{ name: S.me, muted: S.muted, self: true }, ...S.members.values()];
   list.replaceChildren(...rows.map(r => {
     const li = document.createElement('li');
     const who = document.createElement('div');
@@ -355,9 +466,11 @@ function boing() {
   });
 }
 
-function showInvite({ from, roomId, count }) {
+function showInvite({ from, key, room, count }) {
+  for (const c of $$('.invite')) if (c.dataset.room === room) return;
   const card = document.createElement('div');
   card.className = 'invite';
+  card.dataset.room = room;
   const text = document.createElement('div');
   text.className = 'invite-text';
   const strong = document.createElement('strong'); strong.textContent = from;
@@ -373,8 +486,14 @@ function showInvite({ from, roomId, count }) {
 
   const done = () => { clearTimeout(timer); card.remove(); updateRing(); };
   const timer = setTimeout(done, 30000);
-  accept.onclick = () => { done(); S.audio?.resume?.(); send({ type: 'accept', roomId }); };
-  decline.onclick = () => { done(); send({ type: 'decline', from }); };
+  accept.onclick = () => {
+    done();
+    S.audio?.resume?.();
+    S.pendingJoin = room;
+    addRecent(from);
+    sendTo(key, { type: 'accept', room });
+  };
+  decline.onclick = () => { done(); sendTo(key, { type: 'decline', from: S.me }); };
   $('#invites').append(card);
   updateRing();
 }
@@ -390,7 +509,7 @@ function makeTile(name, self) {
   if (self) video.muted = true;
   const av = $('.avatar', el);
   av.textContent = name[0].toUpperCase();
-  av.style.setProperty('--hue', hue(name));
+  av.style.setProperty('--hue', hue(name.toLowerCase()));
   $('.nm', el).textContent = self ? `${name} (You)` : name;
   return { el, video, name };
 }
@@ -411,114 +530,135 @@ function watchLevel(stream, el) {
   return () => { clearInterval(id); src.disconnect(); };
 }
 
-function joinedRoom({ roomId, peers }) {
-  if (S.room && S.room !== roomId) teardownPeers();
-  S.room = roomId;
+function enterCallView() {
   show('call');
   $('#grid').append(S.selfTile.el);
-  for (const p of peers) addPeer(p.name, true, p);   // the newcomer calls everyone already here
   layout(); renderPanel(); renderUsers();
 }
 
-function addPeer(name, initiator, meta = {}) {
-  if (S.peers.has(name)) return S.peers.get(name);
+function startRoom() {
+  S.room = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  enterCallView();
+}
+
+function joinRoom(room, names) {
+  if (S.room && S.room !== room) leaveRoom();
+  S.room = room;
+  S.pendingJoin = null;
+  enterCallView();
+  // The newcomer calls everyone already in the call.
+  for (const name of names) {
+    if (typeof name !== 'string' || keyOf(name) === S.meKey) continue;
+    const m = ensureMember(name);
+    const call = S.peer.call(PREFIX + m.key, S.out, {
+      metadata: { room, name: S.me, muted: S.muted, camOff: S.camOff },
+    });
+    if (call) wireCall(m, call);
+    else setStatus(m, "Couldn't connect");
+    getConn(m.key).catch(() => {});
+  }
+}
+
+function onIncomingCall(call) {
+  const meta = call.metadata || {};
+  const key = keyOfPeerId(call.peer);
+  if (!S.room || meta.room !== S.room || key === S.meKey) { call.close(); return; }
+  const m = ensureMember(typeof meta.name === 'string' && keyOf(meta.name) === key ? meta.name : key);
+  m.muted = !!meta.muted; m.camOff = !!meta.camOff;
+  call.answer(S.out);
+  wireCall(m, call);
+  toast(`${m.name} joined the call`);
+}
+
+function ensureMember(name) {
+  const key = keyOf(name);
+  let m = S.members.get(key);
+  if (m) return m;
   const tile = makeTile(name, false);
-  tile.el.classList.add('connecting');
-  $('.status', tile.el).textContent = 'Connecting…';
-
-  const pc = new RTCPeerConnection(ICE);
-  const peer = { name, pc, tile, muted: !!meta.muted, camOff: !!meta.camOff, hasVideo: false, chain: Promise.resolve(), stopLevel: null };
-  S.peers.set(name, peer);
-
-  for (const t of S.out.getTracks()) pc.addTrack(t, S.out);
-  if (initiator) {
-    if (!S.mic) pc.addTransceiver('audio', { direction: 'recvonly' });
-    if (!S.pipeline) pc.addTransceiver('video', { direction: 'recvonly' });
-  }
-
-  pc.onicecandidate = e => { if (e.candidate) send({ type: 'signal', to: name, data: { candidate: e.candidate } }); };
-  pc.ontrack = e => {
-    let stream = e.streams[0];
-    if (!stream) { stream = peer.stream ??= new MediaStream(); stream.addTrack(e.track); }
-    peer.stream = stream;
-    if (tile.video.srcObject !== stream) tile.video.srcObject = stream;
-    tile.video.play().catch(() => {});
-    if (e.track.kind === 'video') peer.hasVideo = true;
-    if (e.track.kind === 'audio' && !peer.stopLevel) peer.stopLevel = watchLevel(stream, tile.el);
-    paintPeer(peer);
-  };
-  pc.onconnectionstatechange = () => {
-    const st = pc.connectionState;
-    tile.el.classList.toggle('connecting', st !== 'connected');
-    $('.status', tile.el).textContent =
-      st === 'failed' ? "Couldn't connect" : st === 'disconnected' ? 'Reconnecting…' : 'Connecting…';
-  };
-
-  if (initiator) {
-    peer.chain = peer.chain.then(async () => {
-      await pc.setLocalDescription(await pc.createOffer());
-      send({ type: 'signal', to: name, data: { sdp: pc.localDescription } });
-    }).catch(err => console.warn('offer failed', err));
-  }
-
+  m = { key, name, call: null, tile, muted: false, camOff: false, hasVideo: false, stopLevel: null, lostTimer: null };
+  S.members.set(key, m);
+  setStatus(m, 'Connecting…');
   $('#grid').append(tile.el);
-  paintPeer(peer); layout(); renderPanel(); renderUsers();
-  return peer;
+  paintMember(m); layout(); renderPanel(); renderUsers();
+  return m;
 }
 
-function onSignal(from, data) {
-  if (!S.room) return;
-  const peer = S.peers.get(from) || addPeer(from, false);
-  peer.chain = peer.chain.then(async () => {
-    const { pc } = peer;
-    if (data.sdp) {
-      await pc.setRemoteDescription(data.sdp);
-      if (data.sdp.type === 'offer') {
-        await pc.setLocalDescription(await pc.createAnswer());
-        send({ type: 'signal', to: from, data: { sdp: pc.localDescription } });
-      }
-    } else if (data.candidate) {
-      await pc.addIceCandidate(data.candidate).catch(() => {});
-    }
-  }).catch(err => console.warn('signal failed', err));
+function setStatus(m, text) {
+  m.tile.el.classList.toggle('connecting', !!text);
+  $('.status', m.tile.el).textContent = text || '';
 }
 
-function paintPeer(p) {
-  p.tile.el.classList.toggle('muted', p.muted);
-  p.tile.el.classList.toggle('cam-off', p.camOff || !p.hasVideo);
+function wireCall(m, call) {
+  if (m.call && m.call !== call) m.call.close();
+  m.call = call;
+  call.on('stream', stream => {
+    if (m.call !== call) return;
+    if (m.tile.video.srcObject !== stream) m.tile.video.srcObject = stream;
+    m.tile.video.play().catch(() => {});
+    m.hasVideo = stream.getVideoTracks().length > 0;
+    if (!m.stopLevel && stream.getAudioTracks().length) m.stopLevel = watchLevel(stream, m.tile.el);
+    paintMember(m);
+  });
+  call.on('close', () => { if (m.call === call) removeMember(m.key); });
+  call.on('error', () => setStatus(m, "Couldn't connect"));
+  const watchPc = () => {
+    const pc = call.peerConnection;
+    if (!pc) return setTimeout(watchPc, 200);
+    const update = () => {
+      const st = pc.connectionState;
+      clearTimeout(m.lostTimer);
+      if (st === 'connected') setStatus(m, '');
+      else if (st === 'failed') setStatus(m, "Couldn't connect");
+      else if (st === 'disconnected') {
+        setStatus(m, 'Reconnecting…');
+        m.lostTimer = setTimeout(() => { if (pc.connectionState !== 'connected' && m.call === call) removeMember(m.key); }, 15000);
+      } else if (st === 'closed') { if (m.call === call) removeMember(m.key); }
+      else setStatus(m, 'Connecting…');
+    };
+    pc.addEventListener('connectionstatechange', update);
+    update();
+  };
+  watchPc();
 }
 
-function removePeer(name) {
-  const p = S.peers.get(name);
-  if (!p) return;
-  p.pc.close();
-  p.stopLevel?.();
-  p.tile.video.srcObject = null;
-  p.tile.el.remove();
-  S.peers.delete(name);
+function paintMember(m) {
+  m.tile.el.classList.toggle('muted', m.muted);
+  m.tile.el.classList.toggle('cam-off', m.camOff || !m.hasVideo);
+}
+
+function removeMember(key) {
+  const m = S.members.get(key);
+  if (!m) return;
+  S.members.delete(key);
+  clearTimeout(m.lostTimer);
+  const call = m.call; m.call = null;
+  call?.close();
+  m.stopLevel?.();
+  m.tile.video.srcObject = null;
+  m.tile.el.remove();
   layout(); renderPanel(); renderUsers();
 }
 
-function teardownPeers() {
-  for (const name of [...S.peers.keys()]) removePeer(name);
+function leaveRoom() {
+  const room = S.room;
+  for (const m of [...S.members.values()]) {
+    const conn = S.conns.get(m.key);
+    if (conn?.open) conn.send({ type: 'bye', room });
+    removeMember(m.key);
+  }
+  S.room = null;
 }
 
 function leaveCall() {
-  send({ type: 'leave' });
-  endCall();
+  leaveRoom();
+  togglePanel(false);
+  toggleFxPop(false);
+  $('#preview-slot').append(S.selfTile.el);
+  show('lobby');
   toast('You left the call');
 }
 
-function endCall() {
-  teardownPeers();
-  S.room = null;
-  togglePanel(false);
-  toggleFxPop(false);
-  if (S.me && S.selfTile) {
-    $('#preview-slot').append(S.selfTile.el);
-    show('lobby');
-  }
-}
+addEventListener('pagehide', () => { if (S.room) leaveRoom(); S.peer?.destroy(); });
 
 function layout() {
   const grid = $('#grid');
