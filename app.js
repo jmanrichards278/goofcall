@@ -1,4 +1,5 @@
 import { FILTERS, createFilterPipeline, loadFaceTracker } from './filters.js';
+import { PUSH_URL } from './config.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -91,7 +92,18 @@ function addRecent(name) {
 
 // ---------- login ----------
 
-try { $('#username').value = localStorage.getItem('goofcall-name') || ''; } catch {}
+let savedName = '';
+try { savedName = localStorage.getItem('goofcall-name') || ''; } catch {}
+$('#username').value = savedName;
+// Opening links from notifications: ?answer=<name>&room=<id> joins a call, ?chat=<name> opens messages.
+const startLink = new URLSearchParams(location.search);
+if (startLink.has('answer') || startLink.has('chat')) {
+  history.replaceState(null, '', location.pathname + (startLink.has('peerhost') ? `?peerhost=${startLink.get('peerhost')}` : ''));
+}
+// The app remembers you: sign straight back in.
+if (savedName && NAME_RE.test(savedName)) setTimeout(() => $('#login-form').requestSubmit(), 0);
+// Sounds can only start after a tap.
+document.addEventListener('pointerdown', () => S.audio?.resume?.(), { passive: true });
 
 $('#login-form').addEventListener('submit', e => {
   e.preventDefault();
@@ -125,7 +137,7 @@ $('#login-form').addEventListener('submit', e => {
     try { localStorage.setItem('goofcall-name', name); } catch {}
     $('#login-btn').disabled = false;
     $('#login-btn').textContent = "Let's go";
-    enterLobby();
+    enterLobby().then(afterLogin);
   });
   peer.on('error', err => {
     if (!S.me) {
@@ -428,7 +440,16 @@ async function invite(raw) {
     conn.send({ type: 'invite', room: S.room, from: S.me, count: S.members.size + 1 });
     addRecent(name);
   } catch {
-    toast(`${name} isn't online right now. They need to have this site open.`, 5000);
+    // Not online: ring their phone instead, if they've turned on notifications.
+    const rang = await pushNotify(name, { kind: 'call', room: S.room });
+    if (rang?.pushed) {
+      addRecent(name);
+      toast(`${name} isn't in GoofCall right now, so we sent their phone a notification. Waiting for them to join…`, 7000);
+    } else if (rang) {
+      toast(`${name} isn't online right now. We'll tell them you called next time they open GoofCall.`, 6000);
+    } else {
+      toast(`${name} isn't online right now. They need to have GoofCall open (or turn on notifications).`, 6000);
+    }
   }
 }
 
@@ -533,6 +554,7 @@ function showInvite({ from, key, room, count }) {
   decline.onclick = () => { done(); sendTo(key, { type: 'decline', from: S.me }); };
   $('#invites').append(card);
   updateRing();
+  notifyLocal(`📞 ${from} is calling you`, 'Tap to join the call', `./?answer=${encodeURIComponent(from)}&room=${encodeURIComponent(room)}`, `call-${key}`, true);
 }
 
 // ---------- the call ----------
@@ -903,7 +925,9 @@ function renderChat() {
   note.className = 'note';
   note.textContent = t === 'call'
     ? 'Messages go to everyone in the call and disappear when the call ends.'
-    : `Messages only reach ${displayName(t)} while they have GoofCall open. They're saved on this device.`;
+    : PUSH_URL
+      ? `If ${displayName(t)} is offline, messages wait for them (up to 3 days) and their phone gets a notification.`
+      : `Messages only reach ${displayName(t)} while they have GoofCall open. They're saved on this device.`;
   log.replaceChildren(note, ...msgs.map(m => {
     const li = document.createElement('li');
     li.className = 'msg' + (m.me ? ' me' : '') + (m.failed ? ' failed' : '');
@@ -911,7 +935,9 @@ function renderChat() {
     li.append(Object.assign(document.createElement('div'), { className: 'bubble', textContent: m.text }));
     const time = new Date(m.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     li.append(Object.assign(document.createElement('span'), {
-      className: 'time', textContent: m.failed ? `Not delivered: ${displayName(t)} wasn't online` : time,
+      className: 'time',
+      textContent: m.failed ? `Not delivered: ${displayName(t)} wasn't online`
+        : m.queued ? `${time} · waiting for ${displayName(t)} to open GoofCall` : time,
     }));
     return li;
   }));
@@ -941,7 +967,13 @@ function sendMessage(target, text) {
   saveChats(); renderChat();
   getConn(target)
     .then(c => c.send({ type: 'msg', from: S.me, text, ts }))
-    .catch(() => { entry.failed = true; markOnline(target, false); saveChats(); if (S.chatOpen === target) renderChat(); });
+    .catch(async () => {
+      markOnline(target, false);
+      const queued = await pushNotify(displayName(target), { kind: 'msg', text });
+      if (queued) entry.queued = true; else entry.failed = true;
+      saveChats();
+      if (S.chatOpen === target) renderChat();
+    });
 }
 
 function onMessage(key, d) {
@@ -962,6 +994,7 @@ function onMessage(key, d) {
     const short = text.length > 60 ? text.slice(0, 57) + '…' : text;
     toast(`💬 ${from}: ${short}`, 5000, { label: 'Reply', fn: () => openChat(target) });
     blip();
+    if (target !== 'call') notifyLocal(`💬 ${from}`, short, `./?chat=${encodeURIComponent(from)}`, `msg-${key}`);
   }
   renderFriends(); updateControls();
 }
@@ -979,6 +1012,189 @@ function blip() {
   o.connect(g).connect(ctx.destination);
   o.start(t); o.stop(t + 0.16);
 }
+
+// ---------- notifications ----------
+
+const canNotify = 'Notification' in window && 'serviceWorker' in navigator;
+const canPush = canNotify && 'PushManager' in window && !!PUSH_URL;
+S.pushOwner = false;
+
+function pushToken() {
+  const k = `goofcall-token-${S.meKey}`;
+  let t = null;
+  try { t = localStorage.getItem(k); } catch {}
+  if (!t) {
+    t = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+    try { localStorage.setItem(k, t); } catch {}
+  }
+  return t;
+}
+
+async function api(path, data) {
+  const res = await fetch(PUSH_URL.replace(/\/$/, '') + path, data
+    ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) }
+    : {});
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(out.error || res.statusText), { status: res.status });
+  return out;
+}
+
+async function afterLogin() {
+  renderNotifyCard();
+  // things that happened while we were away, from the doorbell service
+  if (PUSH_URL) {
+    try {
+      const { owner } = await api('/hello', { name: S.me, token: pushToken() });
+      S.pushOwner = owner;
+      if (owner) {
+        await saveMetaForWorker();
+        if (canPush && Notification.permission === 'granted') subscribePush().catch(() => {});
+        const { items } = await api('/take', { name: S.me, token: pushToken() });
+        deliverMailbox(items || []);
+      }
+    } catch (err) { console.warn('push service unavailable', err); }
+  }
+  // a notification link we were opened with
+  if (startLink.get('answer') && startLink.get('room')) answerCall(startLink.get('answer'), startLink.get('room'));
+  else if (startLink.get('chat')) openChatWith(startLink.get('chat'));
+  renderNotifyCard();
+}
+
+function deliverMailbox(items) {
+  let msgs = 0;
+  const answering = startLink.get('room');
+  for (const it of items) {
+    if (typeof it?.from !== 'string' || !NAME_RE.test(it.from)) continue;
+    const key = keyOf(it.from);
+    if (it.kind === 'msg' && typeof it.text === 'string') {
+      const t = thread(key); t.name = it.from;
+      t.msgs.push({ from: it.from, text: it.text.slice(0, 1000), ts: it.ts || Date.now(), me: false });
+      S.unread[key] = (S.unread[key] || 0) + 1;
+      msgs++;
+    } else if (it.kind === 'call' && it.room !== answering) {
+      if (Date.now() - it.ts < 90000) showInvite({ from: it.from, key, room: it.room, count: 1 });
+      else toast(`📞 Missed call from ${it.from}`, 6000, { label: 'Call back', fn: () => invite(it.from) });
+    }
+  }
+  if (msgs) {
+    saveChats(); renderFriends();
+    toast(`💬 You got ${msgs} message${msgs > 1 ? 's' : ''} while you were away`, 6000);
+  }
+}
+
+function answerCall(from, room) {
+  if (!NAME_RE.test(from)) return;
+  for (const c of $$('.invite')) if (c.dataset.room === room) c.remove();
+  updateRing();
+  S.pendingJoin = room;
+  addRecent(from);
+  toast(`Joining ${from}'s call…`);
+  sendTo(keyOf(from), { type: 'accept', room });
+}
+
+function openChatWith(name) {
+  if (NAME_RE.test(name)) { thread(keyOf(name)).name ??= name; openChat(keyOf(name)); }
+}
+
+// Ask the doorbell service to ring someone who isn't online.
+// Returns null if it couldn't, else { pushed } (pushed: their phone was actually notified).
+async function pushNotify(name, data) {
+  if (!PUSH_URL || !S.pushOwner) return null;
+  try {
+    return await api('/notify', { to: name, from: S.me, token: pushToken(), ...data });
+  } catch { return null; }
+}
+
+// The service worker can't read localStorage, so it gets what it needs from a cache entry.
+async function saveMetaForWorker() {
+  try {
+    const cache = await caches.open('goofcall-meta');
+    await cache.put(new URL('__meta', location.href).href,
+      new Response(JSON.stringify({ name: S.me, token: pushToken(), pushUrl: PUSH_URL })));
+  } catch {}
+}
+
+function b64ToBytes(b64) {
+  const s = atob(b64.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - b64.length % 4) % 4));
+  return Uint8Array.from(s, c => c.charCodeAt(0));
+}
+
+async function subscribePush() {
+  const reg = await navigator.serviceWorker.ready;
+  const { key } = await api('/key');
+  let sub = await reg.pushManager.getSubscription();
+  if (sub) {
+    const current = sub.options?.applicationServerKey;
+    const same = current && btoa(String.fromCharCode(...new Uint8Array(current))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') === key;
+    if (!same) { await sub.unsubscribe(); sub = null; }
+  }
+  sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) });
+  await api('/subscribe', { name: S.me, token: pushToken(), subscription: sub.toJSON() });
+  await saveMetaForWorker();
+}
+
+async function enableNotifications() {
+  if (!canNotify) return;
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') {
+    toast('Notifications are blocked. You can allow them in your browser or phone settings.', 6000);
+  } else if (canPush && S.pushOwner) {
+    try {
+      await subscribePush();
+      toast("🔔 You're all set! You'll get calls and messages even when GoofCall is closed.", 6000);
+    } catch (err) {
+      console.warn(err);
+      toast(err.status === 409
+        ? 'Notifications for this username are already set up on another device.'
+        : "Couldn't turn on notifications right now. Try again later.", 6000);
+    }
+  } else {
+    toast('🔔 Notifications are on while GoofCall is open in the background.', 5000);
+  }
+  renderNotifyCard();
+}
+
+function renderNotifyCard() {
+  const card = $('#notify-card');
+  if (!card) return;
+  const needsSetup = canNotify && Notification.permission === 'default';
+  const iosNotInstalled = isIOS && !standalone;
+  card.classList.toggle('hidden', !(needsSetup || (iosNotInstalled && PUSH_URL)));
+  $('#notify-text').textContent = iosNotInstalled
+    ? 'To get calls and messages on iPhone, first add GoofCall to your Home Screen, then open it from there.'
+    : canPush
+      ? 'Get calls and messages even when GoofCall is closed.'
+      : 'Get notified about calls and messages while GoofCall is in the background.';
+  $('#notify-btn').classList.toggle('hidden', !needsSetup || iosNotInstalled);
+}
+
+$('#notify-btn').addEventListener('click', enableNotifications);
+
+// Show a system notification, but only when GoofCall isn't on screen.
+async function notifyLocal(title, body, url, tag, isCall = false) {
+  if (!document.hidden || !canNotify || Notification.permission !== 'granted') return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    await reg.showNotification(title, {
+      body, tag, renotify: true, icon: 'icons/icon-192.png', badge: 'icons/favicon-64.png',
+      data: { url }, requireInteraction: isCall, vibrate: isCall ? [300, 150, 300, 150, 300] : [100],
+    });
+  } catch {}
+}
+
+// Tapping a notification while the app is already open.
+navigator.serviceWorker?.addEventListener('message', e => {
+  if (e.data?.type !== 'open' || !S.me) return;
+  const q = new URL(e.data.url, location.href).searchParams;
+  if (q.get('answer') && q.get('room')) answerCall(q.get('answer'), q.get('room'));
+  else if (q.get('chat')) openChatWith(q.get('chat'));
+});
+
+$('#signout').addEventListener('click', () => {
+  if (!confirm(`Sign out of ${S.me}? You can pick a different username.`)) return;
+  try { localStorage.removeItem('goofcall-name'); } catch {}
+  location.reload();
+});
 
 // ---------- installable app ----------
 

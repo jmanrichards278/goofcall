@@ -108,7 +108,9 @@ input:focus { border-color: var(--accent); }
 .sheet ol { padding-left: 20px; line-height: 1.6; margin: 0 0 16px; }
 .sheet .btn { width: 100%; }
 .share-icon { display: inline-block; transform: rotate(-90deg); }
-.me-chip { display: flex; align-items: center; gap: 10px; color: var(--muted); }
+.me-chip { display: flex; align-items: center; gap: 10px; color: var(--muted); background: none; border: 0; padding: 4px 6px; border-radius: 999px; }
+.me-chip:hover { background: var(--surface-2); }
+.share.notify { border: 1px solid rgba(138,180,248,.35); color: var(--text); }
 .lobby-main {
   flex: 1; display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr);
   gap: 40px; align-items: center; padding: 16px 40px 32px; max-width: 1200px; width: 100%; margin: 0 auto; overflow: auto;

@@ -39,7 +39,7 @@
       <div class="brand"><span class="logo">🤪</span>GoofCall</div>
       <div class="top-right">
         <button class="btn small install-btn hidden" type="button">📲 Install app</button>
-        <div class="me-chip"><span class="avatar-sm" id="me-avatar"></span><span id="me-name"></span></div>
+        <button class="me-chip" id="signout" type="button" title="Sign out"><span class="avatar-sm" id="me-avatar"></span><span id="me-name"></span></button>
       </div>
     </header>
     <main class="lobby-main">
@@ -63,6 +63,10 @@
         <div class="share">
           <span>Friends join by opening this same link and picking a username.</span>
           <button class="btn small" id="copy-link" type="button">Copy link</button>
+        </div>
+        <div id="notify-card" class="share notify hidden">
+          <span id="notify-text"></span>
+          <button class="btn primary small" id="notify-btn" type="button">🔔 Turn on</button>
         </div>
         <h3>Friends · <span id="friends-online">0 online</span></h3>
         <form id="friend-form" class="friend-form" autocomplete="off">
