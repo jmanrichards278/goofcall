@@ -303,7 +303,12 @@ function updateControls() {
   for (const b of $$('.ctl[data-act="chat"]')) {
     b.innerHTML = svg('chat');
     b.classList.toggle('active', S.chatOpen === 'call');
-    const n = S.unread?.call || 0;
+    const n = (S.unread?.call || 0) + (S.unread ? unreadDMs() : 0);
+    if (n) b.insertAdjacentHTML('beforeend', `<span class="badge">${Math.min(n, 99)}</span>`);
+  }
+  for (const b of $$('.inbox-btn')) {
+    const n = S.unread ? unreadDMs() : 0;
+    $('.badge', b)?.remove();
     if (n) b.insertAdjacentHTML('beforeend', `<span class="badge">${Math.min(n, 99)}</span>`);
   }
   if (S.selfTile) {
@@ -333,6 +338,11 @@ document.addEventListener('click', e => {
     'close-panel': () => togglePanel(false), leave: leaveCall,
     chat: () => (S.chatOpen === 'call' ? closeChat() : openChat('call')),
     'close-chat': () => closeChat(),
+    inbox: () => (S.chatOpen === 'inbox' ? closeChat() : openChat('inbox')),
+    'message-typed': () => {
+      const input = $('#lobby .invite-form input');
+      if (startDM(input.value)) input.value = '';
+    },
   };
   actions[b.dataset.act]?.();
 });
@@ -399,6 +409,7 @@ function onData(key, d) {
       if (d.room === S.pendingJoin) { S.pendingJoin = null; toast('That call has already ended.'); }
       break;
     case 'decline':
+      stopRingback(key);
       toast(`${d.from || key} declined your invite.`);
       break;
     case 'welcome':
@@ -439,11 +450,13 @@ async function invite(raw) {
     const conn = await getConn(key);
     conn.send({ type: 'invite', room: S.room, from: S.me, count: S.members.size + 1 });
     addRecent(name);
+    startRingback(key, name);
   } catch {
     // Not online: ring their phone instead, if they've turned on notifications.
     const rang = await pushNotify(name, { kind: 'call', room: S.room });
     if (rang?.pushed) {
       addRecent(name);
+      startRingback(key, name);
       toast(`${name} isn't in GoofCall right now, so we sent their phone a notification. Waiting for them to join…`, 7000);
     } else if (rang) {
       toast(`${name} isn't online right now. We'll tell them you called next time they open GoofCall.`, 6000);
@@ -500,28 +513,112 @@ function renderPanel() {
   $('#in-call-count').textContent = rows.length;
 }
 
+// ---------- ringtones ----------
+
+// One synthesized note. opts: type, vol, to (slide to this frequency), cutoff (low-pass filter).
+function tone(ctx, at, freq, dur, { type = 'sine', vol = 0.22, to = null, cutoff = null } = {}) {
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, at);
+  if (to) o.frequency.exponentialRampToValueAtTime(to, at + dur);
+  g.gain.setValueAtTime(0.0001, at);
+  g.gain.exponentialRampToValueAtTime(vol, at + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+  let out = o.connect(g);
+  if (cutoff) {
+    const f = ctx.createBiquadFilter();
+    f.type = 'lowpass'; f.frequency.value = cutoff;
+    out = out.connect(f);
+  }
+  out.connect(ctx.destination);
+  o.start(at); o.stop(at + dur + 0.02);
+}
+
+const RINGTONES = {
+  classic: { label: '☎️ Classic', every: 3000, play(ctx, t) {
+    for (const start of [0, 0.55]) for (let i = 0; i < 12; i++) tone(ctx, t + start + i * 0.035, i % 2 ? 1180 : 1420, 0.045, { type: 'triangle', vol: 0.16 });
+  } },
+  marimba: { label: '🎵 Marimba', every: 2600, play(ctx, t) {
+    [1047, 1319, 1568, 2093, 1568, 1319, 1568, 2093].forEach((f, i) => tone(ctx, t + i * 0.13, f, 0.35, { vol: 0.25 }));
+  } },
+  boing: { label: '🌀 Boing', every: 2000, play(ctx, t) {
+    [[0, 520, 900], [0.25, 620, 1100], [0.5, 440, 1200]].forEach(([d, f, to]) => tone(ctx, t + d, f, 0.22, { type: 'triangle', to }));
+  } },
+  duck: { label: '🦆 Duck', every: 2200, play(ctx, t) {
+    for (const d of [0, 0.28, 0.56]) tone(ctx, t + d, 560, 0.2, { type: 'sawtooth', to: 360, vol: 0.18, cutoff: 1600 });
+  } },
+  robot: { label: '🤖 Robot', every: 2400, play(ctx, t) {
+    [880, 660, 990, 523, 1175, 784].forEach((f, i) => tone(ctx, t + i * 0.15, f, 0.11, { type: 'square', vol: 0.09 }));
+  } },
+  disco: { label: '🪩 Disco', every: 2400, play(ctx, t) {
+    for (let i = 0; i < 8; i++) {
+      tone(ctx, t + i * 0.15, [523, 659, 784, 1047][i % 4] * (i > 3 ? 1.5 : 1), 0.13, { type: 'square', vol: 0.07 });
+      if (i % 2 === 0) tone(ctx, t + i * 0.15, 140, 0.12, { to: 50, vol: 0.35 });   // kick drum
+    }
+  } },
+};
+
+function ringtoneId() {
+  let id = 'classic';
+  try { id = localStorage.getItem('goofcall-ringtone') || id; } catch {}
+  return RINGTONES[id] ? id : 'classic';
+}
+
+function playRingtone(id = ringtoneId()) {
+  const ctx = S.audio;
+  if (!ctx || ctx.state !== 'running') return;
+  RINGTONES[id].play(ctx, ctx.currentTime + 0.02);
+}
+
+// Incoming call: ring and buzz until it's answered, declined or times out.
 let ringTimer = null;
 function updateRing() {
   const ringing = $('#invites').children.length > 0;
-  if (ringing && !ringTimer) { boing(); ringTimer = setInterval(boing, 2000); }
-  if (!ringing && ringTimer) { clearInterval(ringTimer); ringTimer = null; }
+  if (ringing && !ringTimer) {
+    const ring = () => { playRingtone(); navigator.vibrate?.([400, 200, 400]); };
+    ring();
+    ringTimer = setInterval(ring, RINGTONES[ringtoneId()].every);
+  }
+  if (!ringing && ringTimer) { clearInterval(ringTimer); ringTimer = null; navigator.vibrate?.(0); }
 }
 
-function boing() {
-  const ctx = S.audio;
-  if (!ctx) return;
-  const t = ctx.currentTime;
-  [[0, 520, 900], [0.25, 620, 1100]].forEach(([d, from, to]) => {
-    const o = ctx.createOscillator(), g = ctx.createGain();
-    o.type = 'triangle';
-    o.frequency.setValueAtTime(from, t + d);
-    o.frequency.exponentialRampToValueAtTime(to, t + d + 0.18);
-    g.gain.setValueAtTime(0.0001, t + d);
-    g.gain.exponentialRampToValueAtTime(0.18, t + d + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.22);
-    o.connect(g).connect(ctx.destination);
-    o.start(t + d); o.stop(t + d + 0.25);
+// Outgoing call: a soft "ring… ring…" while we wait, with a time limit.
+const outgoing = new Map();   // key -> timeout
+let ringbackTimer = null;
+function startRingback(key, name) {
+  clearTimeout(outgoing.get(key));
+  outgoing.set(key, setTimeout(() => { stopRingback(key); toast(`No answer from ${name}.`); }, 40000));
+  updateRingback();
+}
+function stopRingback(key) {
+  if (key == null) { for (const t of outgoing.values()) clearTimeout(t); outgoing.clear(); }
+  else { clearTimeout(outgoing.get(key)); outgoing.delete(key); }
+  updateRingback();
+}
+function updateRingback() {
+  if (outgoing.size && !ringbackTimer) {
+    const beep = () => {
+      const ctx = S.audio;
+      if (!ctx || ctx.state !== 'running') return;
+      const t = ctx.currentTime + 0.02;
+      tone(ctx, t, 440, 1.6, { vol: 0.05 }); tone(ctx, t, 480, 1.6, { vol: 0.05 });
+    };
+    beep();
+    ringbackTimer = setInterval(beep, 3500);
+  }
+  if (!outgoing.size && ringbackTimer) { clearInterval(ringbackTimer); ringbackTimer = null; }
+}
+
+function renderRingtonePicker() {
+  const sel = $('#ringtone');
+  if (!sel || sel.options.length) return;
+  for (const [id, r] of Object.entries(RINGTONES)) sel.append(new Option(r.label, id));
+  sel.value = ringtoneId();
+  sel.addEventListener('change', () => {
+    try { localStorage.setItem('goofcall-ringtone', sel.value); } catch {}
+    S.audio?.resume?.().then(() => playRingtone(sel.value));
   });
+  $('#ring-preview').addEventListener('click', () => S.audio?.resume?.().then(() => playRingtone(sel.value)));
 }
 
 function showInvite({ from, key, room, count }) {
@@ -634,6 +731,7 @@ function ensureMember(name) {
   const key = keyOf(name);
   let m = S.members.get(key);
   if (m) return m;
+  stopRingback(key);
   const tile = makeTile(name, false);
   m = { key, name, call: null, tile, muted: false, camOff: false, hasVideo: false, stopLevel: null, lostTimer: null };
   S.members.set(key, m);
@@ -701,6 +799,7 @@ function removeMember(key) {
 
 function leaveRoom() {
   const room = S.room;
+  stopRingback();
   for (const m of [...S.members.values()]) {
     const conn = S.conns.get(m.key);
     if (conn?.open) conn.send({ type: 'bye', room });
@@ -896,6 +995,9 @@ function openChat(target) {
   renderChatHeader(); renderChat(); renderFriends(); updateControls();
   if (matchMedia('(min-width: 821px)').matches) $('#chat-input').focus();
 }
+ICONS.back = 'M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z';
+$('#chat-back').innerHTML = svg('back');
+$('#chat-back').addEventListener('click', () => openChat('inbox'));
 
 function closeChat() {
   if (!S.chatOpen) return;
@@ -904,10 +1006,21 @@ function closeChat() {
   updateControls();
 }
 
+function unreadDMs() {
+  return Object.entries(S.unread).reduce((n, [k, v]) => n + (k === 'call' ? 0 : v || 0), 0);
+}
+
 function renderChatHeader() {
   const t = S.chatOpen;
   if (!t) return;
-  if (t === 'call') {
+  $('#chat-back').classList.toggle('hidden', t === 'inbox');
+  $('#chat-form').classList.toggle('inbox-mode', t === 'inbox');
+  $('#chat-input').placeholder = t === 'inbox' ? 'Type a username to message' : 'Send a message';
+  $('#chat-send').textContent = t === 'inbox' ? 'Open' : 'Send';
+  if (t === 'inbox') {
+    $('#chat-title').textContent = 'Messages';
+    $('#chat-sub').textContent = 'Message anyone by their username';
+  } else if (t === 'call') {
     $('#chat-title').textContent = 'In-call messages';
     $('#chat-sub').textContent = `${S.members.size + 1} people`;
   } else {
@@ -920,6 +1033,7 @@ function renderChat() {
   const t = S.chatOpen;
   if (!t) return;
   const log = $('#chat-log');
+  if (t === 'inbox') return renderInbox(log);
   const msgs = t === 'call' ? S.callChat : thread(t).msgs;
   const note = document.createElement('li');
   note.className = 'note';
@@ -949,9 +1063,73 @@ $('#chat-form').addEventListener('submit', e => {
   const input = $('#chat-input');
   const text = input.value.trim();
   if (!text || !S.chatOpen) return;
+  if (S.chatOpen === 'inbox') return startDM(text) && (input.value = '');
   input.value = '';
   sendMessage(S.chatOpen, text);
 });
+
+// Open a conversation with any username.
+function startDM(raw) {
+  const name = String(raw).trim();
+  if (!NAME_RE.test(name)) { toast('Usernames are letters and numbers only.'); return false; }
+  const key = keyOf(name);
+  if (key === S.meKey) { toast("That's you! Pick someone else."); return false; }
+  thread(key).name = displayName(key) === key ? name : displayName(key);
+  openChat(key);
+  if (!S.conns.get(key)?.open) getConn(key).catch(() => markOnline(key, false));   // find out if they're online
+  return true;
+}
+
+// List of conversations, newest first.
+function renderInbox(log) {
+  const threads = Object.entries(S.chats)
+    .filter(([, t]) => t.msgs?.length)
+    .sort(([, a], [, b]) => b.msgs.at(-1).ts - a.msgs.at(-1).ts);
+  const items = threads.map(([key, t]) => {
+    const last = t.msgs.at(-1);
+    const li = document.createElement('li');
+    li.className = 'convo';
+    const btn = Object.assign(document.createElement('button'), { type: 'button', className: 'convo-btn' });
+    const wrap = document.createElement('span');
+    wrap.className = 'avatar-wrap';
+    wrap.append(avatar(displayName(key)), Object.assign(document.createElement('span'), { className: 'dot' + (S.online.has(key) ? ' on' : '') }));
+    const who = document.createElement('span');
+    who.className = 'who';
+    who.append(
+      Object.assign(document.createElement('b'), { textContent: displayName(key) }),
+      Object.assign(document.createElement('small'), { textContent: (last.me ? 'You: ' : '') + last.text }),
+    );
+    const when = Object.assign(document.createElement('span'), {
+      className: 'when',
+      textContent: new Date(last.ts).toDateString() === new Date().toDateString()
+        ? new Date(last.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+        : new Date(last.ts).toLocaleDateString([], { month: 'short', day: 'numeric' }),
+    });
+    btn.append(wrap, who, when);
+    const n = S.unread[key] || 0;
+    if (n) btn.insertAdjacentHTML('beforeend', `<span class="badge inline">${Math.min(n, 99)}</span>`);
+    btn.onclick = () => openChat(key);
+    li.append(btn);
+    return li;
+  });
+  if (!items.length) {
+    const li = document.createElement('li');
+    li.className = 'note';
+    li.textContent = 'No messages yet. Type someone\'s username below to start a conversation.';
+    items.push(li);
+  }
+  if (S.room) {
+    const li = document.createElement('li');
+    li.className = 'convo';
+    const btn = Object.assign(document.createElement('button'), { type: 'button', className: 'convo-btn call-convo', textContent: '👥 Everyone in this call' });
+    if (S.unread.call) btn.insertAdjacentHTML('beforeend', `<span class="badge inline">${S.unread.call}</span>`);
+    btn.onclick = () => openChat('call');
+    li.append(btn);
+    items.unshift(li);
+  }
+  log.replaceChildren(...items);
+  log.scrollTop = 0;
+}
 
 function sendMessage(target, text) {
   const ts = Date.now();
@@ -996,6 +1174,7 @@ function onMessage(key, d) {
     blip();
     if (target !== 'call') notifyLocal(`💬 ${from}`, short, `./?chat=${encodeURIComponent(from)}`, `msg-${key}`);
   }
+  if (S.chatOpen === 'inbox') renderChat();
   renderFriends(); updateControls();
 }
 
@@ -1041,6 +1220,11 @@ async function api(path, data) {
 
 async function afterLogin() {
   renderNotifyCard();
+  renderRingtonePicker();
+  // Browsers only allow sound after a tap; after an automatic sign-in we may not have had one yet.
+  if (S.audio && S.audio.state !== 'running') {
+    toast('🔈 Tap anywhere so GoofCall can play ringtones', 8000);
+  }
   // things that happened while we were away, from the doorbell service
   if (PUSH_URL) {
     try {
@@ -1077,7 +1261,8 @@ function deliverMailbox(items) {
     }
   }
   if (msgs) {
-    saveChats(); renderFriends();
+    saveChats(); renderFriends(); updateControls();
+    if (S.chatOpen === 'inbox') renderChat();
     toast(`💬 You got ${msgs} message${msgs > 1 ? 's' : ''} while you were away`, 6000);
   }
 }

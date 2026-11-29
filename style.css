@@ -293,7 +293,8 @@ input:focus { border-color: var(--accent); }
 }
 body.in-call .chat { bottom: 84px; }
 .chat-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 10px 10px 18px; border-bottom: 1px solid var(--surface); }
-.chat-who { min-width: 0; }
+.chat-who { min-width: 0; flex: 1; }
+.chat-head { gap: 4px; }
 .chat-who h2 { font-size: 18px; font-weight: 600; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-who small { color: var(--muted); }
 .chat-log { list-style: none; margin: 0; padding: 14px; flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
@@ -314,4 +315,35 @@ body.in-call .chat { bottom: 84px; }
 
 @media (max-width: 820px) {
   .chat, body.in-call .chat { inset: 0; width: auto; border-radius: 0; padding-top: env(safe-area-inset-top); }
+}
+
+/* ---------- inbox + ringtone ---------- */
+.inbox-btn { position: relative; }
+.badge.inline { position: static; margin-left: auto; flex: none; }
+.chat-log .convo { list-style: none; }
+.convo-btn {
+  width: 100%; display: flex; align-items: center; gap: 12px; text-align: left;
+  background: none; border: 0; border-radius: 12px; padding: 10px 8px;
+}
+.convo-btn:hover { background: var(--surface); }
+.convo-btn .who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.convo-btn .who b { font-weight: 600; }
+.convo-btn .who small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.convo-btn .when { color: var(--muted); font-size: 12px; flex: none; }
+.call-convo { font-weight: 600; background: var(--bg); margin-bottom: 6px; padding: 12px 14px; }
+.ringtone-row { display: flex; gap: 8px; align-items: center; }
+select {
+  flex: 1; background: var(--surface-2); color: var(--text); border: 1px solid var(--surface-3);
+  border-radius: 10px; padding: 9px 12px; font: inherit;
+}
+@media (max-width: 820px) {
+  .lobby .invite-form .btn, #lobby .invite-form .btn { padding: 10px 14px; }
+  .top-right .inbox-btn { padding: 7px 12px; }
+}
+@media (max-width: 820px) {
+  .lobby-main { grid-template-columns: minmax(0, 1fr); }
+  #lobby .invite-form { flex-wrap: wrap; }
+  #lobby .invite-form input { flex: 1 1 100%; }
+  #lobby .invite-form .btn { flex: 1; }
+  .share { flex-wrap: wrap; }
 }

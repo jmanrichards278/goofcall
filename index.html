@@ -39,6 +39,7 @@
       <div class="brand"><span class="logo">🤪</span>GoofCall</div>
       <div class="top-right">
         <button class="btn small install-btn hidden" type="button">📲 Install app</button>
+        <button class="btn small inbox-btn" data-act="inbox" type="button">💬 Messages</button>
         <button class="me-chip" id="signout" type="button" title="Sign out"><span class="avatar-sm" id="me-avatar"></span><span id="me-name"></span></button>
       </div>
     </header>
@@ -55,10 +56,11 @@
         </div>
       </div>
       <div class="lobby-side">
-        <h2>Who do you want to call?</h2>
+        <h2>Who do you want to talk to?</h2>
         <form class="invite-form" autocomplete="off">
-          <input placeholder="Type their username" maxlength="20" aria-label="Username to call">
-          <button class="btn primary">Call</button>
+          <input placeholder="Type their username" maxlength="20" aria-label="Username to call or message" autocapitalize="off" spellcheck="false">
+          <button class="btn" type="button" data-act="message-typed">💬 Message</button>
+          <button class="btn primary">📞 Call</button>
         </form>
         <div class="share">
           <span>Friends join by opening this same link and picking a username.</span>
@@ -76,6 +78,11 @@
         <ul id="friend-list" class="user-list friends"></ul>
         <h3>Recent</h3>
         <ul class="user-list" data-mode="call"></ul>
+        <h3>Ringtone</h3>
+        <div class="ringtone-row">
+          <select id="ringtone" aria-label="Ringtone"></select>
+          <button class="btn small" id="ring-preview" type="button">▶ Play</button>
+        </div>
       </div>
     </main>
   </section>
@@ -138,6 +145,7 @@
 
   <aside id="chat" class="chat hidden" aria-label="Messages">
     <div class="chat-head">
+      <button class="icon-btn hidden" id="chat-back" type="button" aria-label="All messages"></button>
       <div class="chat-who">
         <h2 id="chat-title">Messages</h2>
         <small id="chat-sub"></small>
@@ -147,7 +155,7 @@
     <ul id="chat-log" class="chat-log"></ul>
     <form id="chat-form" class="chat-form" autocomplete="off">
       <input id="chat-input" placeholder="Send a message" maxlength="500" aria-label="Message">
-      <button class="btn primary small">Send</button>
+      <button class="btn primary small" id="chat-send">Send</button>
     </form>
   </aside>
 
